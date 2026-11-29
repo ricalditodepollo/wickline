@@ -1,6 +1,6 @@
 // IB Gateway in ⚙ Data sources → External data sources (registered with js/external-sources.js):
-// switch it on, the Gateway's host, port and client ID, a connection test and the status (paper or
-// live account, live or delayed data). The server keeps the settings and the connection
+// its row's state (off, connecting, connected · paper · delayed, error) and, under Configure, the
+// switch, the Gateway's host, port and client ID, a connection test and the full status. The server keeps the settings and the connection
 // (lib/ibkr/service.mjs); every call carries X-Wickline, which those endpoints require.
 //
 // Also remembers whether IBKR is on (isIbkrEnabled), for search to offer IBKR: twins of US stocks.
@@ -18,7 +18,9 @@ const HEADERS = { 'X-Wickline': '1' };
 const TUNNEL = 'ssh -N -L 4002:127.0.0.1:4002 user@vps';
 
 let ibkrEnabled = false;
-let el = null; // the provider's container in the settings
+let el = null;      // the provider's fields in the settings
+let rowUI = null;   // its row (external-sources.js): setState(state, text)
+let touched = false; // the user changed a field since the settings opened or were saved: keep it
 
 /** Whether IB Gateway is switched on (as last heard from the server). */
 export const isIbkrEnabled = () => ibkrEnabled;
@@ -48,12 +50,34 @@ function errorText(e) {
   return e?.message || code || t('ibkr.err.unknown');
 }
 
-/** Live or delayed, from the symbols the page watches now ('' when it watches none). */
-function dataText() {
+/** 'live' or 'delayed', from the symbols the page watches now ('' when it watches none). */
+function dataKind() {
   const states = [...ibkrLive.lastStatus.values()].map((m) => m.state);
-  if (states.includes('live')) return t('ibkr.st.dataLive');
-  if (states.some((s) => s === 'delayed' || s === 'frozen')) return t('ibkr.st.dataDelayed');
+  if (states.includes('live')) return 'live';
+  if (states.some((s) => s === 'delayed' || s === 'frozen')) return 'delayed';
   return '';
+}
+
+function dataText() {
+  const kind = dataKind();
+  return kind === 'live' ? t('ibkr.st.dataLive') : kind === 'delayed' ? t('ibkr.st.dataDelayed') : '';
+}
+
+/**
+ * The row's dot and short text, from GET /api/ibkr/status: [state, text], the state one of
+ * external-sources.js ROW_STATES.
+ */
+export function rowState(s) {
+  if (!s) return ['error', t('ibkr.row.error')];
+  if (s.available === false) return ['error', t('ibkr.row.missing')];
+  if (!s.settings?.enabled) return ['off', t('ibkr.row.off')];
+  const c = s.conn || {};
+  if (c.state === 'connected') {
+    const text = [t('ibkr.row.connected'), modeText(c.paper), dataText()].filter(Boolean).join(' · ');
+    return [dataKind() === 'delayed' ? 'delayed' : 'live', text];
+  }
+  if (c.state === 'error' || (c.state === 'reconnecting' && c.error)) return ['error', t('ibkr.row.error')];
+  return ['connecting', t('ibkr.row.connecting')];
 }
 
 /** The status line, from GET /api/ibkr/status. */
@@ -81,17 +105,20 @@ function say(text, cls = '') {
   m.className = `set-status ${cls}`.trim();
 }
 
+/** The fields from the server's settings, unless the user is changing them. */
 function fill(s) {
   if (!el || !s) return;
   ibkrEnabled = !!s.settings?.enabled;
+  showStatus(s);
+  if (touched) return;
   q('[data-ibkr="enabled"]').checked = ibkrEnabled;
   q('[data-ibkr="host"]').value = s.settings?.host ?? '';
   q('[data-ibkr="port"]').value = s.settings?.port ?? '';
   q('[data-ibkr="clientId"]').value = s.settings?.clientId ?? '';
-  showStatus(s);
 }
 
 function showStatus(s) {
+  if (rowUI) rowUI.setState(...rowState(s));
   const line = q('[data-ibkr="state"]');
   if (!line) return;
   line.textContent = statusText(s);
@@ -118,6 +145,17 @@ async function refresh() {
   try { fill(await call('status')); } catch { showStatus(null); }
 }
 
+/** Only the status (the row and the line), never the fields. */
+async function refreshStatus() {
+  try {
+    const s = await call('status');
+    ibkrEnabled = !!s?.settings?.enabled;
+    showStatus(s);
+  } catch {
+    showStatus(null);
+  }
+}
+
 async function test() {
   say(t('ibkr.set.testing'));
   const { host, port, clientId } = values();
@@ -134,18 +172,20 @@ async function save() {
   say(t('ibkr.set.saving'));
   try {
     const s = await call('settings', values());
+    touched = false;
     fill(s);
     say(t('ibkr.set.saved'), 'ok');
     window.dispatchEvent(new Event('wickline:ibkr')); // charts and the live stream connect again (app.js, ibkr-live.js)
     // The connection takes a moment: read the status again shortly.
-    setTimeout(() => { if (el && !el.hidden) refresh(); }, 2500);
+    setTimeout(() => { if (el && !el.hidden) refreshStatus(); }, 2500);
   } catch (e) {
     say(e.field ? t('ibkr.save.bad', { field: FIELD_LABEL[e.field]?.() || e.field }) : t('ibkr.test.fail', { error: e.message }), 'bad');
   }
 }
 
-function render(container) {
+function render(container, ui) {
   el = container;
+  rowUI = ui || null;
   el.innerHTML = `
     <label class="set-check"><input type="checkbox" data-ibkr="enabled"><span>${esc(t('ibkr.set.enabled'))}</span></label>
     <label><span>${esc(t('ibkr.set.host'))}</span><input data-ibkr="host" class="field" autocomplete="off" spellcheck="false" placeholder="127.0.0.1"></label>
@@ -161,6 +201,8 @@ function render(container) {
   // The settings panel is a form whose submit saves everything and reloads the page: Enter here saves IBKR only.
   for (const input of el.querySelectorAll('input')) {
     input.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); save(); } });
+    input.addEventListener('input', () => { touched = true; });
+    input.addEventListener('change', () => { touched = true; });
   }
 }
 
@@ -171,7 +213,12 @@ export async function initIbkrUI({ settingsUI = true } = {}) {
       id: 'ibkr',
       name: 'IB Gateway',
       render,
-      open: () => { say(''); refresh(); },
+      open: (ui) => {
+        if (ui) rowUI = ui;
+        touched = false; // opening the settings shows what the server has
+        say('');
+        refresh();
+      },
     });
   }
   if (!(await historyReady())) return;
