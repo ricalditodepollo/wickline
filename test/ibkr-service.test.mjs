@@ -7,7 +7,7 @@ import { EventEmitter } from 'node:events';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
-import { IbkrService, DEFAULT_SETTINGS, checkSettings } from '../lib/ibkr/service.mjs';
+import { IbkrService, DEFAULT_SETTINGS, checkSettings, isLoopback, isLoopbackRequest } from '../lib/ibkr/service.mjs';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -240,9 +240,10 @@ try {
     assert.deepEqual(s.conn, { state: 'stopped' });
     assert.deepEqual(s.lines, { inUse: 0, tickByTickInUse: 0, maxLines: 50, tickByTickSlots: 5 });
     await service.updateSettings({ enabled: true });
-    clients[0].set('connected', { account: 'DU123', paper: true, serverVersion: 193 });
+    clients[0].set('connected', { account: 'DU1234567', paper: true, serverVersion: 193 });
     s = await service.status();
     assert.equal(s.conn.state, 'connected');
+    assert.equal(s.conn.account, 'DU…567', 'the account leaves the server masked');
     assert.equal(s.conn.paper, true);
     assert.deepEqual(s.lines, { inUse: 3, tickByTickInUse: 1, maxLines: 50, tickByTickSlots: 5 });
     assert.equal(loads, 1, 'the library check is remembered');
@@ -275,10 +276,10 @@ try {
     const dir = newDir();
     const { service, clients } = make({
       dir,
-      behave: (c) => setImmediate(() => { c.set('connected', { serverVersion: 193 }); c.set('connected', { account: 'DU1', paper: true }); }),
+      behave: (c) => setImmediate(() => { c.set('connected', { serverVersion: 193 }); c.set('connected', { account: 'DU1234567', paper: true }); }),
     });
     const r = await service.testConnection({ port: 4001 });
-    assert.deepEqual(r, { ok: true, account: 'DU1', paper: true, serverVersion: 193, error: null });
+    assert.deepEqual(r, { ok: true, account: 'DU…567', paper: true, serverVersion: 193, error: null });
     assert.equal(clients[0].opts.clientId, 918);
     assert.equal(clients[0].opts.port, 4001);
     assert.equal(clients[0].opts.host, '127.0.0.1');
@@ -408,6 +409,41 @@ try {
     assert.equal(r.body.available, true, 'once known, the light status says it');
     assert.equal(loads, 1);
     await service.close();
+  });
+
+  await test('handle: one test connection at a time (a second one is 429 ibkr-busy)', async () => {
+    const { service, clients } = make({ testTimeout: 40 });
+    const first = call(service, 'POST', 'test', { body: {} });
+    await flush();
+    const second = await call(service, 'POST', 'test', { body: {} });
+    assert.equal(second.status, 429);
+    assert.equal(second.body.code, 'ibkr-busy');
+    assert.equal(clients.length, 1, 'the second never connected');
+    assert.equal((await first).status, 200);
+    assert.equal((await call(service, 'POST', 'test', { body: {} })).status, 200, 'free again once done');
+    await service.close();
+  });
+
+  await test('switching on starts the connection before attaching: the streams hear connecting, not stopped', async () => {
+    const { service } = make();
+    const got = [];
+    service.subscribe({ symbols: new Set(['AAPL']), send: (m) => got.push(m), close() {} });
+    await service.updateSettings({ enabled: true });
+    assert.deepEqual(got.map((m) => m.state), ['connecting']);
+    await service.updateSettings({ host: '10.0.0.5' }); // a restart: the same
+    assert.deepEqual(got.map((m) => m.state), ['connecting', 'connecting']);
+    await service.close();
+  });
+
+  await test('loopback only: addresses and requests', () => {
+    for (const a of ['127.0.0.1', '127.1.2.3', '::1', '[::1]', '::ffff:127.0.0.1', 'localhost']) assert.equal(isLoopback(a), true, a);
+    for (const a of ['0.0.0.0', '::', '192.168.1.5', '10.0.0.1', '::ffff:192.168.1.5', '', null, undefined, '128.0.0.1']) assert.equal(isLoopback(a), false, String(a));
+    const req = (listen, remote) => ({ socket: { server: { address: () => ({ address: listen }) }, remoteAddress: remote } });
+    assert.equal(isLoopbackRequest(req('127.0.0.1', '127.0.0.1')), true);
+    assert.equal(isLoopbackRequest(req('0.0.0.0', '127.0.0.1')), false, 'listening on every interface');
+    assert.equal(isLoopbackRequest(req('127.0.0.1', '192.168.1.9')), false);
+    assert.equal(isLoopbackRequest({ socket: { localAddress: '::1', remoteAddress: '::1' } }), true);
+    assert.equal(isLoopbackRequest({}), false);
   });
 } finally {
   await fs.rm(tmp, { recursive: true, force: true });

@@ -3,7 +3,7 @@
 // no @stoqey/ib: a fake IBApi and fake timers stand in for them.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { IbkrClient, BLOCKED_METHODS, classifyCode } from '../lib/ibkr/client.mjs';
+import { IbkrClient, ALLOWED_METHODS, classifyCode } from '../lib/ibkr/client.mjs';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -288,17 +288,23 @@ await test('queued requests are dropped when the connection goes', async () => {
   assert.equal(fake.last().calls.length, 0);
 });
 
-await test('order calls are refused', async () => {
+await test('only market data calls are allowed: orders and anything else are refused', async () => {
   const { client, fake } = setup();
   await client.start();
   fake.last().up();
-  assert.ok(Object.isFrozen(BLOCKED_METHODS));
-  for (const m of ['placeOrder', 'cancelOrder', 'reqGlobalCancel', 'exerciseOptions', 'placeOrderNewProtocol']) {
-    assert.ok(BLOCKED_METHODS.has(m));
+  assert.ok(Object.isFrozen(ALLOWED_METHODS));
+  assert.deepEqual([...ALLOWED_METHODS].sort(), [
+    'cancelMktData', 'cancelTickByTickData', 'reqContractDetails', 'reqCurrentTime', 'reqMarketDataType',
+    'reqMktData', 'reqTickByTickData',
+  ]);
+  for (const m of ['placeOrder', 'cancelOrder', 'reqGlobalCancel', 'exerciseOptions', 'placeOrderNewProtocol',
+    'reqAccountUpdates', 'reqPositions', 'noSuchMethod', 'constructor', '__proto__']) {
+    assert.ok(!ALLOWED_METHODS.includes(m));
     assert.throws(() => client.request(m, 1, {}, {}), /not allowed/);
   }
   assert.equal(fake.last().calls.length, 0);
-  assert.throws(() => client.request('noSuchMethod'), /unknown/);
+  // Allowed, but missing from the library: a clear error, not a crash later.
+  assert.throws(() => client.request('reqCurrentTime'), /unknown/);
 });
 
 await test('re-emits IB errors with their kind, and info codes apart', async () => {

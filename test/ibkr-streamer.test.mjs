@@ -5,7 +5,7 @@
 // @stoqey/ib: a fake IbkrClient, a fake ContractResolver and fake timers stand in for them.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { IbkrStreamer, sessionOf, PRE_MARKET, REGULAR_SESSION, AFTER_HOURS, OVERNIGHT } from '../lib/ibkr/streamer.mjs';
+import { IbkrStreamer, sessionOf, PRE_MARKET, REGULAR_SESSION, AFTER_HOURS, OVERNIGHT, RELEASE_GRACE, TIMESTAMP_WAIT } from '../lib/ibkr/streamer.mjs';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -47,7 +47,7 @@ class FakeClient extends EventEmitter {
     this.api = new EventEmitter();
     this.calls = [];
     this.reqId = 1000;
-    this.account = 'DU123';
+    this.account = 'DU1234567';
   }
   status() { return { state: this.state, account: this.account, paper: true, serverVersion: 193, error: null }; }
   nextReqId() { return this.reqId++; }
@@ -142,7 +142,7 @@ await test('sessionOf: New York wall time, winter (EST) and summer (EDT), weeken
 });
 
 await test('one upstream subscription per symbol; cancelled when the last subscriber leaves', async () => {
-  const { client, streamer } = setup({ limits: { tickByTickSlots: 0 } });
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 0 } });
   const a = sub('AAPL'), b = sub('AAPL', 'IBM');
   streamer.attach(a);
   streamer.attach(b);
@@ -152,6 +152,8 @@ await test('one upstream subscription per symbol; cancelled when the last subscr
   streamer.detach(a);
   assert.equal(client.reqIdsOf('cancelMktData').length, 0);
   streamer.detach(b);
+  assert.equal(client.reqIdsOf('cancelMktData').length, 0, 'kept for the grace');
+  timers.advance(RELEASE_GRACE);
   assert.deepEqual(client.reqIdsOf('cancelMktData').sort(), [aapl, ibm].sort());
 });
 
@@ -241,7 +243,7 @@ await test('15 s rule: a second tick-by-tick request for a contract waits, holdi
 });
 
 await test('line budget: a symbol without a line gets limit, then data once one frees', async () => {
-  const { client, streamer } = setup({ limits: { maxLines: 2, tickByTickSlots: 0 } });
+  const { client, streamer, timers } = setup({ limits: { maxLines: 2, tickByTickSlots: 0 } });
   const a = sub('AAPL', 'IBM'), b = sub('SPY');
   streamer.attach(a);
   streamer.attach(b);
@@ -251,6 +253,7 @@ await test('line budget: a symbol without a line gets limit, then data once one 
   assert.equal(b.last('SPY').mode, 'none');
   assert.equal(streamer.snapshot().linesInUse, 2);
   streamer.detach(a);
+  timers.advance(RELEASE_GRACE);
   // a's lines are cancelled; SPY gets one.
   assert.ok(client.reqFor('reqMktData', 756733));
   assert.equal(b.last('SPY').state, 'connecting');
@@ -298,7 +301,7 @@ await test('tick-by-tick trades: t in ms, q the size, m by New York time, live f
 });
 
 await test('tick-by-tick mode: no duplicate trades from reqMktData, but volume keeps the baseline', async () => {
-  const { client, streamer } = setup({ limits: { tickByTickSlots: 1 } });
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 1 } });
   const s = sub('AAPL');
   streamer.attach(s);
   await flush();
@@ -313,6 +316,7 @@ await test('tick-by-tick mode: no duplicate trades from reqMktData, but volume k
   client.error(tbt, 10189, 'entitlement');
   client.api.emit('tickSize', mkt, 8, 1600);
   client.api.emit('tickPrice', mkt, 4, 231.6, {});
+  timers.advance(TIMESTAMP_WAIT);
   assert.equal(s.ticks().length, 2);
   assert.equal(s.ticks()[1].q, 100);
 });
@@ -334,18 +338,21 @@ await test('reqMktData trades: last price, timestamp, volume step, delayed and f
   client.api.emit('tickPrice', id, 66, 301.2, {});  // bid: not a trade
   client.api.emit('tickPrice', id, 68, -1, {});     // no value
   client.api.emit('tickSize', id, 74, 3400);
-  client.api.emit('tickPrice', id, 68, 301.3, {});
+  client.api.emit('tickPrice', id, 68, 301.3, {}); // no timestamp of its own: sent after the wait
+  assert.equal(s.ticks().length, 1);
+  timers.advance(TIMESTAMP_WAIT);
   let ticks = s.ticks();
   assert.equal(ticks.length, 2);
   assert.deepEqual(ticks[0], { type: 'tick', s: 'IBM', p: 301.25, t: (Math.floor(now / 1000) - 20) * 1000, m: REGULAR_SESSION, q: 0, d: true, f: false, src: 'ibkr' });
   assert.equal(ticks[1].q, 400);
-  // A stale timestamp (frozen data, last trade long ago): dated now. Frozen flags from type 4.
+  // Frozen flags from type 4. Delayed ticks keep the last trade's own time, never now.
   client.api.emit('marketDataType', id, 4);
   assert.equal(s.last('IBM').state, 'frozen');
   timers.advance(120_000);
   client.api.emit('tickPrice', id, 68, 301.4, {});
+  timers.advance(TIMESTAMP_WAIT);
   ticks = s.ticks();
-  assert.equal(ticks[2].t, timers.now());
+  assert.equal(ticks[2].t, (Math.floor(now / 1000) - 20) * 1000);
   assert.equal(ticks[2].d, true);
   assert.equal(ticks[2].f, true);
   // Live data (type 1, fields 4/8/45).
@@ -362,7 +369,7 @@ await test('reqMktData trades: last price, timestamp, volume step, delayed and f
 });
 
 await test('tick-by-tick not reported live before IB confirms; 10189 then falls back quietly', async () => {
-  const { client, streamer } = setup({ limits: { tickByTickSlots: 3 } });
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 3 } });
   const s = sub('AAPL', 'IBM', 'SPY');
   streamer.attach(s);
   await flush();
@@ -375,6 +382,7 @@ await test('tick-by-tick not reported live before IB confirms; 10189 then falls 
   assert.equal(s.last('IBM').state, 'connecting');
   // While unconfirmed, reqMktData trades still flow (nothing else would).
   client.api.emit('tickPrice', client.reqFor('reqMktData', 8314), 68, 300, {});
+  timers.advance(TIMESTAMP_WAIT);
   assert.equal(s.ticks().length, 1);
 });
 
@@ -388,7 +396,7 @@ await test('tick-by-tick shown live once the reqMktData line says live (type 1)'
   assert.deepEqual(s.last('AAPL'), { type: 'status', s: 'AAPL', state: 'live', mode: 'tickByTick' });
 });
 
-await test('stale last-trade time: f true even with delayed type 3; 16 min old delayed is not stale', async () => {
+await test('stale last-trade time: f true even with delayed type 3; 16 min old delayed is not stale, dated by its time', async () => {
   // Sunday 29 Nov 2026 12:00 New York, Friday's last trade at 16:00.
   const { client, streamer, timers } = setup({ start: Date.UTC(2026, 10, 29, 17, 0), limits: { tickByTickSlots: 0 } });
   const s = sub('AAPL', 'IBM');
@@ -399,32 +407,35 @@ await test('stale last-trade time: f true even with delayed type 3; 16 min old d
   client.api.emit('tickString', id, 88, String(Date.UTC(2026, 10, 27, 21, 0) / 1000));
   client.api.emit('tickPrice', id, 68, 278.85, {});
   let tick = s.ticks().pop();
-  assert.equal(tick.t, timers.now());
+  assert.equal(tick.t, Date.UTC(2026, 10, 27, 21, 0)); // Friday's close, at its own time
   assert.equal(tick.d, true);
   assert.equal(tick.f, true);
-  // Delayed by 16 minutes: a real (delayed) trade, dated now (older than 60 s), not frozen.
-  client.api.emit('tickString', id, 88, String((timers.now() - 16 * 60_000) / 1000));
+  // Delayed by 16 minutes: a real (delayed) trade, dated by its own time (not now), not frozen.
+  const sixteen = timers.now() - 16 * 60_000;
+  client.api.emit('tickString', id, 88, String(sixteen / 1000));
   client.api.emit('tickPrice', id, 68, 279, {});
   tick = s.ticks().pop();
   assert.equal(tick.f, false);
   assert.equal(tick.d, true);
-  assert.equal(tick.t, timers.now());
+  assert.equal(tick.t, sixteen);
   // No last-trade time yet with type 2 or 4: frozen.
   const ibm = client.reqFor('reqMktData', 8314);
   client.api.emit('marketDataType', ibm, 4);
   client.api.emit('tickPrice', ibm, 68, 301, {});
+  timers.advance(TIMESTAMP_WAIT);
   assert.equal(s.ticks().pop().f, true);
 });
 
 await test('no last-trade time yet: the first price is frozen even with type 3, then real once it arrives', async () => {
   // Monday 30 Nov 2026 11:00 New York (regular session), delayed data.
-  const { client, streamer } = setup({ start: Date.UTC(2026, 10, 30, 16, 0), limits: { tickByTickSlots: 0 } });
+  const { client, streamer, timers } = setup({ start: Date.UTC(2026, 10, 30, 16, 0), limits: { tickByTickSlots: 0 } });
   const s = sub('AAPL');
   streamer.attach(s);
   await flush();
   const id = client.reqFor('reqMktData', 265598);
   client.api.emit('marketDataType', id, 3);
-  client.api.emit('tickPrice', id, 68, 280, {}); // the price before its timestamp: could be an old close
+  client.api.emit('tickPrice', id, 68, 280, {}); // a price that no timestamp follows: could be an old close
+  timers.advance(TIMESTAMP_WAIT);
   assert.equal(s.ticks().pop().f, true);
   client.api.emit('tickString', id, 88, String(Date.UTC(2026, 10, 30, 15, 44) / 1000));
   client.api.emit('tickPrice', id, 68, 280.5, {});
@@ -447,7 +458,7 @@ await test('weekday after the close: the day\'s last price at 19:00 is frozen, n
 });
 
 await test('volume guard: a ×40 jump or a decrease becomes the new baseline with q = 0', async () => {
-  const { client, streamer } = setup({ limits: { tickByTickSlots: 0 } });
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 0 } });
   const s = sub('AAPL');
   streamer.attach(s);
   await flush();
@@ -455,6 +466,7 @@ await test('volume guard: a ×40 jump or a decrease becomes the new baseline wit
   const trade = (vol, price) => {
     client.api.emit('tickSize', id, 74, vol);
     client.api.emit('tickPrice', id, 68, price, {});
+    timers.advance(TIMESTAMP_WAIT);
     return s.ticks().pop().q;
   };
   assert.equal(trade(22_684_111.2, 270), 0);            // first: baseline
@@ -464,6 +476,7 @@ await test('volume guard: a ×40 jump or a decrease becomes the new baseline wit
   assert.equal(trade(22_700_000, 270.4), 0);            // lower: new baseline
   assert.equal(trade(22_700_050, 270.5), 50);
   client.api.emit('tickPrice', id, 68, 270.6, {});      // no new volume
+  timers.advance(TIMESTAMP_WAIT);
   assert.equal(s.ticks().pop().q, 0);
 });
 
@@ -549,7 +562,8 @@ await test('conn messages: once on attach, then on every client status', async (
   const { client, streamer } = setup();
   const s = sub('AAPL');
   streamer.attach(s);
-  assert.deepEqual(s.got[0], { type: 'conn', state: 'connected', paper: true, account: 'DU123', serverVersion: 193, error: null });
+  assert.deepEqual(s.got[0], { type: 'conn', state: 'connected', paper: true, account: 'DU…567', serverVersion: 193, error: null });
+  assert.ok(!JSON.stringify(s.got).includes('DU1234567'), 'the account only leaves masked');
   client.drop();
   const conns = s.got.filter((m) => m.type === 'conn');
   assert.equal(conns.length, 2);
@@ -557,7 +571,7 @@ await test('conn messages: once on attach, then on every client status', async (
 });
 
 await test('a subscriber whose send throws is detached; the others keep getting ticks', async () => {
-  const { client, streamer } = setup({ limits: { tickByTickSlots: 0 } });
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 0 } });
   const good = sub('AAPL');
   const bad = { symbols: new Set(['AAPL', 'IBM']), send: (m) => { if (m.type === 'tick') throw new Error('socket closed'); } };
   streamer.attach(good);
@@ -565,10 +579,13 @@ await test('a subscriber whose send throws is detached; the others keep getting 
   await flush();
   assert.equal(streamer.snapshot().subscribers, 2);
   client.api.emit('tickPrice', client.reqFor('reqMktData', 8314), 4, 300, {});
+  timers.advance(TIMESTAMP_WAIT);
   assert.equal(streamer.snapshot().subscribers, 1);
-  // IBM was only bad's: cancelled.
+  // IBM was only bad's: cancelled once the grace runs out.
+  timers.advance(RELEASE_GRACE);
   assert.ok(client.reqIdsOf('cancelMktData').includes(client.reqFor('reqMktData', 8314)));
   client.api.emit('tickPrice', client.reqFor('reqMktData', 265598), 4, 231, {});
+  timers.advance(TIMESTAMP_WAIT);
   assert.equal(good.ticks().length, 1);
   // A subscriber that fails on its very first message never subscribes anything.
   const n = client.reqIdsOf('reqMktData').length;
@@ -585,6 +602,7 @@ await test('stop and the last detach cancel everything, clear timers and remove 
   streamer.attach(a);
   await flush();
   streamer.detach(a);
+  timers.advance(RELEASE_GRACE); // released: asking again waits out the 15 s rule
   const b = sub('AAPL', 'IBM');
   streamer.attach(b);
   await flush();
@@ -599,15 +617,19 @@ await test('stop and the last detach cancel everything, clear timers and remove 
   const n = b.got.length;
   client.drop();
   assert.equal(b.got.length, n);
-  // The last detach does the same.
+  // The last detach does the same, once the grace is over.
+  client.state = 'connected';
   const c = sub('SPY');
   streamer.attach(c);
   await flush();
   streamer.detach(c);
+  assert.ok(client.listenerTotal() > before, 'kept for the grace');
+  timers.advance(RELEASE_GRACE);
   assert.equal(client.listenerTotal(), before);
+  assert.equal(timers.count, 0);
 });
 
-await test('reqMktData fails: status error, its line freed for a waiting symbol, never cancelled', async () => {
+await test('reqMktData fails: status error, its line freed for a waiting symbol, cancelled so IB frees it too', async () => {
   const { client, streamer } = setup({ limits: { maxLines: 1, tickByTickSlots: 0 } });
   const s = sub('AAPL', 'IBM');
   streamer.attach(s);
@@ -617,8 +639,11 @@ await test('reqMktData fails: status error, its line freed for a waiting symbol,
   client.error(id, 10168, 'entitlement', 'Requested market data is not subscribed. Delayed market data is not enabled');
   assert.deepEqual(s.last('AAPL'), { type: 'status', s: 'AAPL', state: 'error', mode: 'none', code: 10168 });
   assert.ok(client.reqFor('reqMktData', 8314));
+  assert.deepEqual(client.reqIdsOf('cancelMktData'), [id]);
+  client.error(id, 300, 'stale', "Can't find EId"); // the cancel's answer when IB had dropped it: ignored
+  assert.equal(s.last('AAPL').code, 10168);
   streamer.stop();
-  assert.deepEqual(client.reqIdsOf('cancelMktData'), [client.reqFor('reqMktData', 8314)]);
+  assert.deepEqual(client.reqIdsOf('cancelMktData'), [id, client.reqFor('reqMktData', 8314)]);
 });
 
 await test('a reconnect without a status drop first still re-subscribes with new ids', async () => {
@@ -653,6 +678,113 @@ await test('exceptions the streamer swallows reach onError, which may throw too'
   assert.deepEqual(errors, ['boom']);
   const quiet = new IbkrStreamer({ client: broken, resolver: {}, onError: () => { throw new Error('log down'); } });
   assert.doesNotThrow(() => quiet.attach({ symbols: new Set(['AAPL']), send() {} }));
+});
+
+await test('reopening within the grace keeps the lines: no cancel, no new request, tick-by-tick kept', async () => {
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 1 } });
+  const before = client.listenerTotal();
+  const a = sub('AAPL', 'IBM');
+  streamer.attach(a);
+  await flush();
+  const aapl = client.reqFor('reqMktData', 265598), tbt = client.reqFor('reqTickByTickData', 265598);
+  client.api.emit('marketDataType', aapl, 1);
+  client.api.emit('tickByTickAllLast', tbt, 1, timers.now() / 1000, 231, 5, {}, '', '');
+  // The page closes its stream and opens another (a symbol came): the last detach, then an attach.
+  streamer.detach(a);
+  timers.advance(1000);
+  const b = sub('AAPL', 'SPY');
+  streamer.attach(b);
+  await flush();
+  assert.equal(client.reqIdsOf('cancelMktData').length, 0);
+  assert.equal(client.reqIdsOf('cancelTickByTickData').length, 0);
+  assert.equal(client.calls.filter((c) => c[0] === 'reqMktData' && c[2].conId === 265598).length, 1);
+  assert.equal(client.reqIdsOf('reqTickByTickData').length, 1);
+  assert.deepEqual(b.last('AAPL'), { type: 'status', s: 'AAPL', state: 'live', mode: 'tickByTick' }, 'told at once');
+  client.api.emit('tickByTickAllLast', tbt, 1, timers.now() / 1000, 232, 1, {}, '', '');
+  assert.equal(b.ticks().pop().p, 232);
+  // IBM, no longer watched, goes once the grace runs out; AAPL stays.
+  timers.advance(RELEASE_GRACE);
+  assert.deepEqual(client.reqIdsOf('cancelMktData'), [client.reqFor('reqMktData', 8314)]);
+  assert.equal(streamer.snapshot().symbols.IBM, undefined);
+  assert.equal(streamer.snapshot().symbols.AAPL.reqIds.tickByTick, tbt);
+  // A symbol without a line yet (still resolving) is dropped at once.
+  const c = sub('QQQ');
+  streamer.attach(c);
+  streamer.detach(c);
+  await flush();
+  assert.equal(client.reqFor('reqMktData', 320227571), null);
+  streamer.detach(b);
+  timers.advance(RELEASE_GRACE);
+  assert.equal(client.listenerTotal(), before);
+  assert.equal(streamer.snapshot().linesInUse, 0);
+});
+
+await test('reqMktData warnings 10090 and 10197 keep the request; a real failure is cancelled', async () => {
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 0 } });
+  const s = sub('AAPL', 'IBM');
+  streamer.attach(s);
+  await flush();
+  const aapl = client.reqFor('reqMktData', 265598), ibm = client.reqFor('reqMktData', 8314);
+  client.api.emit('marketDataType', aapl, 1);
+  client.error(aapl, 10090, 'entitlement', 'Part of requested market data is not subscribed');
+  assert.equal(s.last('AAPL').state, 'live');
+  assert.equal(streamer.snapshot().symbols.AAPL.reqIds.mktData, aapl);
+  assert.equal(streamer.snapshot().linesInUse, 2);
+  client.error(aapl, 10197, 'error', 'No market data during competing live session');
+  assert.deepEqual(s.last('AAPL'), { type: 'status', s: 'AAPL', state: 'error', mode: 'mktData', code: 10197 });
+  assert.equal(streamer.snapshot().symbols.AAPL.reqIds.mktData, aapl);
+  // The data comes back: so does the status.
+  client.api.emit('tickString', aapl, 45, String(timers.now() / 1000));
+  client.api.emit('tickPrice', aapl, 4, 231, {});
+  assert.equal(s.last('AAPL').state, 'live');
+  assert.equal(client.reqIdsOf('cancelMktData').length, 0);
+  // 200 (no security definition): given up, and cancelled so IB's lines match the count.
+  client.error(ibm, 200, 'error', 'No security definition has been found');
+  assert.deepEqual(client.reqIdsOf('cancelMktData'), [ibm]);
+  assert.equal(s.last('IBM').state, 'error');
+  assert.equal(streamer.snapshot().linesInUse, 1);
+});
+
+await test('a trade\'s price waits for its own timestamp: the first trade after a quiet hour is not frozen', async () => {
+  const { client, streamer, timers } = setup({ limits: { tickByTickSlots: 0 } });
+  const s = sub('AAPL');
+  streamer.attach(s);
+  await flush();
+  const id = client.reqFor('reqMktData', 265598);
+  client.api.emit('marketDataType', id, 1);
+  const hourAgo = timers.now() - 60 * 60_000;
+  client.api.emit('tickString', id, 45, String(hourAgo / 1000));
+  client.api.emit('tickSize', id, 8, 1000);
+  client.api.emit('tickPrice', id, 4, 230, {}); // the old trade, sent on subscribing: frozen
+  assert.equal(s.ticks().pop().f, true);
+  timers.advance(5000);
+  // A new trade, as IB sends it: price, then volume, then its timestamp.
+  client.api.emit('tickPrice', id, 4, 231, {});
+  assert.equal(s.ticks().length, 1, 'waiting for its timestamp');
+  client.api.emit('tickSize', id, 8, 1200);
+  client.api.emit('tickString', id, 45, String(Math.floor(timers.now() / 1000)));
+  const tick = s.ticks().pop();
+  assert.equal(tick.p, 231);
+  assert.equal(tick.f, false);
+  assert.equal(tick.d, false);
+  assert.equal(tick.q, 200);
+  assert.equal(tick.t, Math.floor(timers.now() / 1000) * 1000);
+  // Two prices in a row: the first goes out (with what is known) when the second comes.
+  client.api.emit('tickPrice', id, 4, 232, {});
+  client.api.emit('tickPrice', id, 4, 233, {});
+  assert.equal(s.ticks().pop().p, 232);
+  timers.advance(TIMESTAMP_WAIT);
+  assert.equal(s.ticks().pop().p, 233);
+  // Frozen comes from the market data type, whatever the timestamp says.
+  client.api.emit('marketDataType', id, 2);
+  client.api.emit('tickString', id, 45, String(Math.floor(timers.now() / 1000)));
+  client.api.emit('tickPrice', id, 4, 234, {});
+  assert.equal(s.ticks().pop().f, true);
+  // A detach drops the price still waiting.
+  client.api.emit('tickPrice', id, 4, 235, {});
+  streamer.detach(s);
+  timers.advance(RELEASE_GRACE);
+  assert.equal(timers.count, 0);
 });
 
 console.log(failed ? `\n${failed} failed` : '\nall passed');

@@ -26,6 +26,7 @@ import { parseTf, yahooPlan, basePlan, aggregateSessions, sessionStart } from '.
 import { offsetAt } from './lib/tz.mjs';
 import { History } from './lib/history.mjs';
 import { IbkrService } from './lib/ibkr/service.mjs';
+import { isLoopbackRequest } from './lib/ibkr/service.mjs';
 import { monthOf } from './lib/history-store.mjs';
 import { alpacaSymbol, alpacaBars, inUsSession, isBinanceProvider } from './lib/history-sources.mjs';
 import os from 'node:os';
@@ -476,6 +477,8 @@ function sendPrivate(res, status, body) {
 /** IB Gateway endpoints: private like the history ones, and only with a data folder. */
 function handleIbkr(url, req, res) {
   if (!trustedRequest(req)) return sendPrivate(res, 403, { error: 'Forbidden' });
+  // The account's data never goes to the network: only a server on loopback, asked from this machine.
+  if (!isLoopbackRequest(req)) return sendPrivate(res, 403, { error: 'IB Gateway is only served on this machine (HOST=127.0.0.1)', code: 'ibkr-loopback-only' });
   if (!ibkr) return sendPrivate(res, 404, { error: 'IB Gateway is off on this server', code: 'ibkr-off' });
   return ibkr.handle(url, req, res, { trustedRequest, readJson, sendPrivate });
 }

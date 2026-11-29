@@ -165,6 +165,53 @@ try {
     assert.equal(streamer.detached, 1);
   });
 
+  await test('a stream over 50 symbols: the first 50 (in the page\'s order) subscribed, the rest told limit', async () => {
+    const streamer = streamers.at(-1);
+    const list = Array.from({ length: 53 }, (_, i) => `S${String(i).padStart(2, '0')}`);
+    list.unshift('ZCHART'); // the page sends its charts first
+    const req = http.request({ host: '127.0.0.1', port, path: `/api/ibkr/stream?symbols=${list.join(',')}`, headers: own });
+    const got = await new Promise((resolve, reject) => {
+      req.on('error', reject);
+      req.on('response', (r) => {
+        let text = '';
+        r.setEncoding('utf8');
+        r.on('data', (c) => {
+          text += c;
+          if ((text.match(/"state":"limit"/g) || []).length >= 4) resolve(text);
+        });
+      });
+      req.end();
+    });
+    const [sub] = streamer.subs;
+    assert.equal(sub.symbols.size, 50);
+    assert.ok(sub.symbols.has('ZCHART'));
+    const limited = got.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6))).filter((m) => m.state === 'limit');
+    assert.deepEqual(limited, ['S49', 'S50', 'S51', 'S52'].map((s) => ({ type: 'status', s, state: 'limit', mode: 'none' })));
+    req.destroy();
+    await until(() => streamer.subs.size === 0 && service.subs.size === 0);
+  });
+
+  await test('a server that listens on every interface serves no /api/ibkr/ route (403 ibkr-loopback-only)', async () => {
+    const open = await startServer({ port: 0, host: '0.0.0.0' });
+    try {
+      const r = await new Promise((resolve, reject) => {
+        http.get({ host: '127.0.0.1', port: open.port, path: '/api/ibkr/status', headers: own }, (res) => {
+          let text = '';
+          res.on('data', (c) => { text += c; });
+          res.on('end', () => resolve({ status: res.statusCode, json: JSON.parse(text), cors: res.headers['access-control-allow-origin'] }));
+        }).on('error', reject);
+      });
+      assert.equal(r.status, 403);
+      assert.equal(r.json.code, 'ibkr-loopback-only');
+      assert.equal(r.cors, undefined);
+      // The loopback server still answers.
+      assert.equal((await request('GET', '/api/ibkr/status', { headers: own })).status, 200);
+    } finally {
+      open.server.closeAllConnections?.();
+      open.server.close();
+    }
+  });
+
   await test('switching IBKR off ends an open stream', async () => {
     const req = http.request({ host: '127.0.0.1', port, path: '/api/ibkr/stream?symbols=IBM', headers: own });
     const ended = new Promise((resolve, reject) => {
