@@ -195,7 +195,7 @@ function render(container, ui) {
     <p class="form-note">${esc(t('ibkr.set.note'))}</p>
     <p class="form-note">${esc(t('ibkr.set.tunnel'))} <code>${esc(TUNNEL)}</code></p>
     <p data-ibkr="state" class="form-note set-status"></p>
-    <p class="form-note set-alpaca-row"><span data-ibkr="msg" class="set-status"></span><span class="spacer"></span><button type="button" data-ibkr="test" class="btn-ghost">${esc(t('ibkr.set.test'))}</button><button type="button" data-ibkr="save" class="btn-ghost">${esc(t('common.save'))}</button></p>`;
+    <p class="form-note set-alpaca-row"><span data-ibkr="msg" class="set-status"></span><span class="spacer"></span><button type="button" data-ibkr="test" class="btn-ghost">${esc(t('ibkr.set.test'))}</button><button type="button" data-ibkr="save" class="btn-ghost">${esc(t('common.apply'))}</button></p>`;
   q('[data-ibkr="test"]').addEventListener('click', test);
   q('[data-ibkr="save"]').addEventListener('click', save);
   // The settings panel is a form whose submit saves everything and reloads the page: Enter here saves IBKR only.
