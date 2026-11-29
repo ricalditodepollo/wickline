@@ -403,6 +403,13 @@
           <label><span data-i18n="hist.set.secret">Secret key</span><input id="set-alpaca-secret" class="field" type="password" autocomplete="off" spellcheck="false"></label>
           <p class="form-note set-alpaca-row"><span id="set-alpaca-status"></span><span class="spacer"></span><button type="button" id="set-alpaca-remove" class="btn-ghost" data-i18n="hist.set.remove" hidden>Remove key</button><button type="button" id="set-alpaca-save" class="btn-ghost" data-i18n="hist.set.connect">Connect</button></p>
         </div>
+        <!-- With the app's own server: live prices from a broker or data service (js/external-sources.js; IB Gateway: js/ibkr-ui.js). -->
+        <div id="set-ext" class="set-history" hidden>
+          <div class="set-sec" data-i18n="ext.title">External data sources</div>
+          <p class="form-note" data-i18n="ext.note">Live prices from a broker or data service you already use. Each one adds its own symbols to search (e.g. IBKR:AAPL); Yahoo stays as it is.</p>
+          <label><span data-i18n="ext.provider">Provider</span><select id="set-ext-provider" class="field"></select></label>
+          <div id="set-ext-body" class="set-history"></div>
+        </div>
         <!-- Only on a static website (no server): the desktop app and `npm start` need no key. -->
         <div id="set-static" class="set-static" hidden>
           <label><span data-i18n="app.set.tdKey">Twelve Data key</span><input id="set-td-key" class="field" autocomplete="off" spellcheck="false" placeholder="Paste your free API key" data-i18n-placeholder="app.set.tdKeyPh"></label>

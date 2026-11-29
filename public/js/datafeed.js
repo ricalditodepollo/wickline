@@ -5,6 +5,8 @@
 //  BYBIT, BYBITF, OKX, OKXF  Bybit and OKX spot and perpetuals — see crypto-exchanges.js
 //  YAHOO     stocks, ETFs, funds, indices, forex, futures, bonds — Yahoo through the optional
 //            server, or Twelve Data (visitor's free key) + Yahoo's live stream on a static site
+//  IBKR      US stocks and ETFs   — live trades from the user's IB Gateway (ibkr-live.js), history
+//            as YAHOO (only with the app's own server, and IB Gateway switched on in ⚙)
 
 import { apiUrl, dataMode } from './env.js';
 import { historyReady, cryptoOlder, cryptoWindow, yahooOlder, prefetchHistory } from './history.js';
@@ -14,6 +16,7 @@ import { store } from './util.js';
 import { t } from './i18n.js';
 import { tfById, basePlan, aggregateUtc, groupBars, utcBucket, sessionStart } from './timeframes.js';
 import { EXCHANGE_SOURCES, isExchangeSource, ExchangeFeed, exchangeMarket, exchangeList, streamExchangeQuotes } from './crypto-exchanges.js';
+import { ibkrLive } from './ibkr-live.js';
 
 // Any timeframe works (see timeframes.js); these are the ones the app has always had.
 export const TIMEFRAMES = ['1m', '5m', '15m', '30m', '1h', '2h', '4h', '1D', '1W', '1M'].map(tfById);
@@ -24,6 +27,7 @@ export const SOURCES = {
   BINANCEF: { name: 'Binance Futures', crypto: true, suffix: '.P' },
   COINBASE: { name: 'Coinbase', crypto: true },
   ...EXCHANGE_SOURCES,
+  IBKR: { name: 'IB Gateway', crypto: false },
   YAHOO: { name: 'Yahoo Finance', crypto: false },
 };
 
@@ -705,11 +709,77 @@ class YahooFeed {
   }
 }
 
+// What a symbol's status from IB Gateway (lib/ibkr/streamer.mjs) shows on the chart.
+const IBKR_STATUS = {
+  live: 'live', delayed: 'delayed', frozen: 'frozen', limit: 'limit', connecting: 'connecting',
+  unsupported: 'error', 'not-found': 'error', error: 'error', offline: 'error',
+};
+
+/**
+ * A US stock or ETF with live trades from the user's IB Gateway (IBKR:AAPL). History is Yahoo's
+ * (and downloaded history), loaded by YahooFeed under YAHOO:AAPL; only the live part is IBKR's.
+ * It never falls back to Yahoo's live prices: without IBKR data the chart says so.
+ */
+class IbkrFeed extends YahooFeed {
+  async loadInitial() {
+    if ((await dataMode()) !== 'server') throw new Error(t('ibkr.err.noServer'));
+    const res = await super.loadInitial();
+    if (res?.meta) res.meta.exchange = res.meta.exchange ? `${res.meta.exchange} · IBKR` : 'IBKR';
+    return res;
+  }
+
+  subscribe({ bars, tick, status, extended }) {
+    let shown = null;
+    const say = (s) => {
+      if (this.closed || s === shown) return;
+      shown = s;
+      status(s);
+    };
+    const offs = [
+      ibkrLive.onConn((c) => {
+        if (c.state === 'reconnecting') say('reconnecting');
+        else if (c.state === 'disabled' || c.state === 'stopped' || c.state === 'error') say('error');
+      }),
+      ibkrLive.onStatus(this.ticker, (m) => say(IBKR_STATUS[m.state] || 'connecting')),
+      ibkrLive.subscribe(this.ticker, (tk) => {
+        if (this.closed) return;
+        // A frozen price (the market is closed) is the last one known, not a trade: no candle.
+        if (tk.f) { extended?.(null); return; }
+        // Candles as YahooFeed builds them: the regular session, plus pre-market and after-hours
+        // with extended hours on; overnight trades are a price line.
+        const candle = tk.m === REGULAR_SESSION || (this.ext && (tk.m === PRE_MARKET || tk.m === AFTER_HOURS));
+        if (!candle) {
+          extended?.({ price: tk.p, session: tk.m, time: tk.t });
+          return;
+        }
+        extended?.(null);
+        // q is the shares of this trade (not the day's total, as on Yahoo's stream).
+        tick({ time: Math.floor(tk.t / 1000) + this.tzOffset, price: tk.p, volume: Number(tk.q) > 0 ? Number(tk.q) : 0 });
+      }),
+    ];
+    this.unsub = () => offs.forEach((off) => off());
+
+    // Re-sync with Yahoo's official bars now and then, as YahooFeed does with the server.
+    const every = this.tf.daily ? 60000 : 20000;
+    const poll = async () => {
+      if (this.closed) return;
+      try {
+        const res = await getJson(this.url(true));
+        if (!this.closed) bars(res.bars);
+      } catch { /* ignore: the stream's status tells how the live part is doing */ }
+      if (!this.closed) this.timer = setTimeout(poll, every);
+    };
+    say('connecting');
+    this.timer = setTimeout(poll, every);
+  }
+}
+
 export function createFeed(symbol, tf) {
   const { source, ticker } = parseSymbol(symbol);
   if (source === 'BINANCE' || source === 'BINANCEF') return new BinanceFeed(source, ticker, tf);
   if (source === 'COINBASE') return new CoinbaseFeed(ticker, tf);
   if (isExchangeSource(source)) return new ExchangeFeed(source, ticker, tf);
+  if (source === 'IBKR') return new IbkrFeed(ticker, tf);
   return new YahooFeed(ticker, tf);
 }
 
@@ -918,6 +988,7 @@ export class QuoteStream {
     for (const src of ['BINANCE', 'BINANCEF']) if (by[src]) this.startBinance(src, by[src], gen);
     if (by.COINBASE) this.startCoinbase(by.COINBASE, gen);
     for (const src of Object.keys(EXCHANGE_SOURCES)) if (by[src]) streamExchangeQuotes(this, src, by[src], gen);
+    if (by.IBKR) { this.startIbkr(by.IBKR, gen); delete by.IBKR; }
     const yahoo = Object.entries(by).filter(([k]) => !SOURCES[k]?.crypto).flatMap(([, v]) => v);
     if (yahoo.length) this.startYahoo(yahoo, gen);
   }
@@ -969,6 +1040,44 @@ export class QuoteStream {
       ws.onerror = () => ws.close();
     };
     open();
+  }
+
+  startIbkr(tickers, gen) {
+    // IB Gateway's trades give the price (a frozen one is still the last price); Yahoo's quotes,
+    // polled as in startYahoo, give only the previous close for the % change: a price never comes
+    // from Yahoo here, so the list shows IBKR's or nothing. All under IBKR: keys.
+    const base = new Map(); // ticker -> { prevClose, precision, price }
+    const of = (ticker) => {
+      if (!base.has(ticker)) base.set(ticker, {});
+      return base.get(ticker);
+    };
+    for (const ticker of tickers) {
+      this.unsubs.push(ibkrLive.subscribe(ticker, (tk) => {
+        if (gen !== this.gen) return;
+        const b = of(ticker);
+        b.price = tk.p;
+        const change = b.prevClose ? ((tk.p - b.prevClose) / b.prevClose) * 100 : null;
+        this.onQuote(`IBKR:${ticker}`, { price: tk.p, change, precision: b.precision });
+      }));
+    }
+    const poll = async () => {
+      if (gen !== this.gen) return;
+      try {
+        if ((await dataMode()) === 'server') {
+          const rows = await getJson(apiUrl(`api/yahoo/quotes?symbols=${encodeURIComponent(tickers.join(','))}`));
+          if (gen !== this.gen) return;
+          for (const r of rows) {
+            const b = of(r.symbol);
+            Object.assign(b, { prevClose: r.prevClose, precision: r.precision ?? b.precision });
+            if (b.price != null && b.prevClose) {
+              this.onQuote(`IBKR:${r.symbol}`, { price: b.price, change: ((b.price - b.prevClose) / b.prevClose) * 100, precision: b.precision, name: r.name });
+            }
+          }
+        }
+      } catch { /* keep last values */ }
+      if (gen === this.gen) this.timers.push(setTimeout(poll, 60000));
+    };
+    poll();
   }
 
   startYahoo(tickers, gen) {

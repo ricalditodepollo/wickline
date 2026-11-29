@@ -388,6 +388,27 @@ try {
     assert.equal(r.status, 400);
     await service.close();
   });
+
+  await test('status?light=1 never loads the library (the page asks on load), the full status does', async () => {
+    let loads = 0;
+    const { service } = make({ loadApi: async () => { loads++; return { IBApi: class {} }; } });
+    const call = (q) => {
+      const res = fakeRes();
+      return service.handle(new URL(`http://127.0.0.1/api/ibkr/status${q}`), Object.assign(new EventEmitter(), { method: 'GET' }), res, helpers(true)).then(() => res);
+    };
+    let r = await call('?light=1');
+    assert.equal(r.status, 200);
+    assert.equal(r.body.available, null);
+    assert.equal(r.body.settings.enabled, false);
+    assert.equal(loads, 0);
+    r = await call('');
+    assert.equal(r.body.available, true);
+    assert.equal(loads, 1);
+    r = await call('?light=1');
+    assert.equal(r.body.available, true, 'once known, the light status says it');
+    assert.equal(loads, 1);
+    await service.close();
+  });
 } finally {
   await fs.rm(tmp, { recursive: true, force: true });
 }

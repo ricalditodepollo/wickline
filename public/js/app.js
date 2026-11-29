@@ -32,6 +32,8 @@ import { settings, apiUrl, dataMode } from './env.js';
 import { tdCheckKey } from './twelvedata.js';
 import { checkForUpdate } from './update.js';
 import { initHistoryUI, openHistorySettings } from './history-ui.js';
+import { initExternalSources, openExternalSources } from './external-sources.js';
+import { initIbkrUI } from './ibkr-ui.js';
 import { Screener } from './screener.js';
 import { NewsPanel } from './news.js';
 import { TradingPanel } from './trading.js';
@@ -114,6 +116,9 @@ const STATUS_TEXT = {
   connecting: t('app.status.connecting'),
   reconnecting: t('app.status.reconnecting'),
   error: t('app.status.error'),
+  delayed: t('app.status.delayed'),
+  frozen: t('app.status.frozen'),
+  limit: t('app.status.limit'),
   replay: t('app.status.replay'),
 };
 
@@ -451,6 +456,7 @@ $('#ext-btn').addEventListener('click', () => {
   // Reload intraday stock charts with (or without) pre/post-market bars.
   for (const v of views) {
     if (v.source === 'YAHOO' && !tfById(v.state.tf).daily) v.load();
+    if (v.source === 'IBKR' && !tfById(v.state.tf).daily) v.load();
   }
   syncHeader();
   toast(extendedHours.on ? t('app.ext.on') : t('app.ext.off'));
@@ -538,6 +544,7 @@ function syncHeader() {
   // Extended hours only matter for stocks on intraday timeframes.
   const intraday = !tfById(v.state.tf).daily;
   $('#ext-btn').hidden = !(v.source === 'YAHOO' && intraday);
+  if (v.source === 'IBKR' && intraday) $('#ext-btn').hidden = false;
   $('#ext-btn').classList.toggle('on', extendedHours.on);
   $('#chart-type').value = v.state.chartType;
   queueMicrotask(fitHeader);
@@ -550,6 +557,7 @@ function syncHeader() {
     : modeNow === 'static'
       ? t('app.src.static')
       : t('app.src.yahoo');
+  if (v.source === 'IBKR') $('#source').textContent = t('app.src.ibkr');
 }
 
 // ---------------------------------------------------------------------------
@@ -589,8 +597,15 @@ window.addEventListener('wickline:alpaca', () => {
   tester.resetRanges();
 });
 
+// IB Gateway's settings changed (ibkr-ui.js): IBKR charts load again (the live stream, ibkr-live.js,
+// reopens by itself, so lists and alerts keep their IBKR prices).
+window.addEventListener('wickline:ibkr', () => {
+  for (const v of views) if (v.source === 'IBKR') v.load();
+});
+
 function openSettings() {
   openHistorySettings(); // downloaded history: only with the app's own server
+  openExternalSources(); // IB Gateway and other live sources: also only with the app's own server
   $('#set-lang').value = savedLang() ?? '';
   $('#set-td-key').value = settings.tdKey;
   $('#set-td-rate').value = settings.tdRate;
@@ -1544,5 +1559,9 @@ async function selfUpdate(rel) {
 setTimeout(updateCheck, 5000);
 // Downloaded history: the downloads indicator in the status bar (js/history-ui.js).
 if (!POPOUT) initHistoryUI({ openSettings });
+// External data sources in ⚙ (js/external-sources.js) and IB Gateway (js/ibkr-ui.js): a pop-out
+// window only needs to know whether IBKR is on (for search).
+if (!POPOUT) initExternalSources();
+initIbkrUI({ settingsUI: !POPOUT });
 setInterval(updateCheck, 12 * 3600 * 1000);
 $('#set-updates').addEventListener('change', (e) => { store.set('updateCheck', e.target.checked); updateCheck(); });

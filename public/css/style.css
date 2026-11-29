@@ -621,6 +621,9 @@ body.popout .hide-popout { display: none; }
 .status.polling .dot { background: #F7A600; }
 .status.connecting .dot, .status.reconnecting .dot { background: #F7A600; animation: pulse 1s infinite; }
 .status.error .dot { background: var(--down); }
+.status.delayed .dot { background: #F7A600; }
+.status.frozen .dot { background: var(--muted); }
+.status.limit .dot { background: #F7A600; animation: pulse 1s infinite; }
 @keyframes pulse { 50% { opacity: 0.3; } }
 #clock { font-variant-numeric: tabular-nums; }
 
@@ -685,6 +688,7 @@ body.popout .hide-popout { display: none; }
 .sr-badge[data-src="okx"] { --src: #9CA3AF; }
 .sr-badge[data-src="yahoo"] { --src: #8B5CF6; }
 .sr-badge[data-src="twelvedata"] { --src: #14B8A6; }
+.sr-badge[data-src="ibkr"] { --src: #D81B2A; }
 .sr-empty { padding: 18px 12px; color: var(--muted); }
 .search-foot { padding: 10px 18px; border-top: 1px solid var(--border); color: var(--muted); font-size: 12px; }
 

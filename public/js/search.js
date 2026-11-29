@@ -2,6 +2,7 @@ import { searchCrypto, searchYahoo, warmSymbolLists, parseSymbol } from './dataf
 import { isServerMode } from './env.js';
 import { $, esc } from './util.js';
 import { t, lang } from './i18n.js';
+import { isIbkrEnabled } from './ibkr-ui.js';
 
 const p = (full, ticker, name, exchange, type, category) => ({ full, ticker, name, exchange, type, category });
 const POPULAR = [
@@ -50,7 +51,19 @@ function sourceOf(r) {
   if (src === 'COINBASE') return { key: 'coinbase', label: 'Coinbase' };
   if (src === 'BYBIT' || src === 'BYBITF') return { key: 'bybit', label: src === 'BYBIT' ? 'Bybit' : 'Bybit Futures' };
   if (src === 'OKX' || src === 'OKXF') return { key: 'okx', label: src === 'OKX' ? 'OKX' : 'OKX Futures' };
+  if (src === 'IBKR') return { key: 'ibkr', label: 'IBKR' };
   return isServerMode() ? { key: 'yahoo', label: 'Yahoo' } : { key: 'twelvedata', label: 'Twelve Data' };
+}
+
+// US stocks and ETFs IB Gateway can stream: a plain US ticker (BRK-B too) on a US exchange.
+const US_EXCHANGE = /^(nasdaq|nyse|nysearca|nyse ?arca|nyse ?american|nyse ?mkt|amex|bats|cboe|nms|ngm|ncm|nyq|pcx|ase|bts)/i;
+
+/** An IBKR: row for each Yahoo row of a US stock or ETF (only while IB Gateway is on). */
+function ibkrTwins(rows) {
+  return rows
+    .filter((r) => parseSymbol(r.full).source === 'YAHOO' && (r.category === 'stocks' || r.category === 'funds')
+      && /^[A-Z]{1,5}(-[A-Z])?$/.test(r.ticker) && (!r.exchange || US_EXCHANGE.test(r.exchange)))
+    .map((r) => ({ ...r, full: `IBKR:${r.ticker}` }));
 }
 
 // Short names traders know, for the long ones Yahoo returns.
@@ -147,6 +160,7 @@ export class SymbolSearch {
 
   render(q) {
     const rows = q ? mergeResults([this.yahoo, this.crypto], q) : POPULAR;
+    if (q && isIbkrEnabled()) rows.splice(0, rows.length, ...mergeResults([rows, ibkrTwins(rows)], q)); // never POPULAR (no q)
     this.rows = rows;
     let html = q ? '' : `<div class="sr-section">${t('search.popular')}</div>`;
     rows.forEach((r, i) => {
