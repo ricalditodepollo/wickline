@@ -156,7 +156,11 @@ async function refreshStatus() {
   }
 }
 
+let testing = false; // the server runs one test at a time: a second click waits for the first
+
 async function test() {
+  if (testing) return;
+  testing = true;
   say(t('ibkr.set.testing'));
   const { host, port, clientId } = values();
   try {
@@ -165,6 +169,8 @@ async function test() {
     else say(t('ibkr.test.fail', { error: errorText(r.error) }), 'bad');
   } catch (e) {
     say(e.field ? t('ibkr.save.bad', { field: FIELD_LABEL[e.field]?.() || e.field }) : t('ibkr.test.fail', { error: e.message }), 'bad');
+  } finally {
+    testing = false;
   }
 }
 
@@ -176,6 +182,7 @@ async function save() {
     fill(s);
     say(t('ibkr.set.saved'), 'ok');
     window.dispatchEvent(new Event('wickline:ibkr')); // charts and the live stream connect again (app.js, ibkr-live.js)
+    ibkrLive.announce(); // and the same in the app's other windows (pop-outs)
     // The connection takes a moment: read the status again shortly.
     setTimeout(() => { if (el && !el.hidden) refreshStatus(); }, 2500);
   } catch (e) {

@@ -472,6 +472,8 @@ export default {
   'chart.ext.pre': 'Pré-ouverture',
   'chart.ext.post': 'Après clôture',
   'chart.ext.overnight': 'De nuit',
+  'chart.ext.delayedShort': 'Différé',
+  'chart.ext.delayed': 'Différé (IBKR)',
   'chart.mk.stop': 'Stop',
   'chart.mk.trail': 'Suiveur',
   'chart.mk.reverse': 'Inv.',

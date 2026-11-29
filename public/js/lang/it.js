@@ -472,6 +472,8 @@ export default {
   'chart.ext.pre': 'Pre-market',
   'chart.ext.post': 'After hours',
   'chart.ext.overnight': 'Notturno',
+  'chart.ext.delayedShort': 'Ritardato',
+  'chart.ext.delayed': 'Ritardato (IBKR)',
   'chart.mk.stop': 'Stop',
   'chart.mk.trail': 'Trail',
   'chart.mk.reverse': 'Inv',

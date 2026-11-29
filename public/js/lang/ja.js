@@ -472,6 +472,8 @@ export default {
   'chart.ext.pre': 'プレマーケット',
   'chart.ext.post': 'アフターマーケット',
   'chart.ext.overnight': '夜間取引',
+  'chart.ext.delayedShort': '遅延',
+  'chart.ext.delayed': '遅延データ (IBKR)',
   'chart.mk.stop': 'ストップ',
   'chart.mk.trail': 'トレール',
   'chart.mk.reverse': 'ドテン',

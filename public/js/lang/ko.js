@@ -472,6 +472,8 @@ export default {
   'chart.ext.pre': '프리마켓',
   'chart.ext.post': '애프터마켓',
   'chart.ext.overnight': '야간 거래',
+  'chart.ext.delayedShort': '지연',
+  'chart.ext.delayed': '지연 데이터 (IBKR)',
   'chart.mk.stop': '스탑',
   'chart.mk.trail': '트레일',
   'chart.mk.reverse': '반전',

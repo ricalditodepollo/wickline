@@ -38,6 +38,7 @@ export function countriesSummary(list) {
 /** The symbol to ask for news about: "YAHOO:NVDA" → "NVDA", "BINANCE:BTCUSDT" → "BTC". */
 export function newsSymbol(full) {
   if (!full) return '';
+  if (/^IBKR:/i.test(full)) return full.slice(5).toUpperCase(); // IB Gateway's US stocks: the same ticker
   const [src, raw = ''] = full.includes(':') ? full.split(':') : ['YAHOO', full];
   if (src === 'YAHOO') return raw.toUpperCase();
   return raw.toUpperCase().replace(/[-/]?(USDT|USDC|BUSD|FDUSD|USD|EUR|BTC)$/, '') || raw.toUpperCase();

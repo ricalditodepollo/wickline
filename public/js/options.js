@@ -18,6 +18,7 @@ const ROOTS = {
 
 /** The symbol whose options to show: an option contract's chart → its underlying ("YAHOO:SPY261204C00690000" → "YAHOO:SPY", "YAHOO:SPXW…" → "YAHOO:^SPX"). */
 export function optionsUnderlying(full) {
+  if (/^IBKR:/.test(full || '')) return `YAHOO:${full.slice(5)}`; // IB Gateway's US stocks: Yahoo's chain
   const m = CONTRACT.exec(full || '');
   return m ? `YAHOO:${ROOTS[m[1]] || m[1]}` : full || '';
 }
@@ -259,6 +260,7 @@ export class OptionsPanel {
    */
   underlyingOf(full) {
     if (!full) return '';
+    if (full.startsWith('IBKR:')) full = `YAHOO:${full.slice(5)}`; // the same stock's chain on Yahoo
     if (this.picked.has(full)) return this.picked.get(full);
     const ticker = full.replace(/^YAHOO:/, '');
     if (this.symbol && ticker !== full && this.data?.rows?.some((r) => r.call?.symbol === ticker || r.put?.symbol === ticker)) return this.symbol;

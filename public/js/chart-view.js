@@ -1307,9 +1307,11 @@ export class ChartView {
   /** Latest pre-market / after-hours / overnight trade of a stock, or null during the regular session. */
   setExtended(x) {
     if (!x && !this.ext) return;
+    if (x?.delayed && this.ext?.delayed && this.ext.price === x.price) return; // IBKR delayed price, unchanged
     const label = !x ? '' : x.session === 0 ? 'Pre' : x.session === 2 ? 'Post' : 'Overnight';
     if (x && this.ext?.price === x.price && this.ext.label === label) return;
     this.ext = x ? { ...x, label } : null;
+    if (x?.delayed) this.ext.label = 'Delayed'; // IBKR without a live subscription: chart.ext.delayed
     this.applyExtLine();
     this.updateLegend(this.lastCrosshair);
   }

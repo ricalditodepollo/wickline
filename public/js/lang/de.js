@@ -472,6 +472,8 @@ export default {
   'chart.ext.pre': 'Vorbörslich',
   'chart.ext.post': 'Nachbörslich',
   'chart.ext.overnight': 'Nachthandel',
+  'chart.ext.delayedShort': 'Verzögert',
+  'chart.ext.delayed': 'Verzögert (IBKR)',
   'chart.mk.stop': 'Stop',
   'chart.mk.trail': 'Trail',
   'chart.mk.reverse': 'Umk.',

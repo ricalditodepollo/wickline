@@ -472,6 +472,8 @@ export default {
   'chart.ext.pre': '盤前',
   'chart.ext.post': '盤後',
   'chart.ext.overnight': '夜盤',
+  'chart.ext.delayedShort': '延遲',
+  'chart.ext.delayed': '延遲行情 (IBKR)',
   'chart.mk.stop': '停損',
   'chart.mk.trail': '移停',
   'chart.mk.reverse': '反手',

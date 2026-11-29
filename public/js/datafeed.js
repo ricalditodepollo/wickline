@@ -745,6 +745,8 @@ class IbkrFeed extends YahooFeed {
         if (this.closed) return;
         // A frozen price (the market is closed) is the last one known, not a trade: no candle.
         if (tk.f) { extended?.(null); return; }
+        // A delayed price (15–20 min old, dated by its own time) is shown as a line, never put in a candle.
+        if (tk.d) { extended?.({ price: tk.p, session: tk.m, time: tk.t, delayed: true }); return; }
         // Candles as YahooFeed builds them: the regular session, plus pre-market and after-hours
         // with extended hours on; overnight trades are a price line.
         const candle = tk.m === REGULAR_SESSION || (this.ext && (tk.m === PRE_MARKET || tk.m === AFTER_HOURS));
@@ -755,7 +757,7 @@ class IbkrFeed extends YahooFeed {
         extended?.(null);
         // q is the shares of this trade (not the day's total, as on Yahoo's stream).
         tick({ time: Math.floor(tk.t / 1000) + this.tzOffset, price: tk.p, volume: Number(tk.q) > 0 ? Number(tk.q) : 0 });
-      }),
+      }, { chart: true }),
     ];
     this.unsub = () => offs.forEach((off) => off());
 

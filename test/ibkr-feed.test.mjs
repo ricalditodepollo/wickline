@@ -7,6 +7,9 @@ import assert from 'node:assert/strict';
 import { parseSse, IbkrLive, ibkrLive } from '../public/js/ibkr-live.js';
 import { createFeed, QuoteStream, SOURCES } from '../public/js/datafeed.js';
 import { tfById } from '../public/js/timeframes.js';
+import { newsSymbol } from '../public/js/news.js';
+import { optionsUnderlying, OptionsPanel } from '../public/js/options.js';
+import { optionsQuery } from '../lib/options.mjs';
 
 let failed = 0;
 const test = async (name, fn) => {
@@ -160,6 +163,58 @@ await test('IbkrLive: 409 (IBKR off) stops the tries until the settings change',
   await sleep(20);
 });
 
+await test('IbkrLive: 403 and 404 (this server won\'t serve IBKR) stop the tries like 409', async () => {
+  for (const status of [403, 404]) {
+    const srv = fakeStream();
+    srv.status = status;
+    const live = new IbkrLive({ fetch: srv.fetch, debounce: 5, minDelay: 10, maxDelay: 20, channel: null });
+    const conns = [];
+    live.onConn((m) => conns.push(m.state));
+    const off = live.subscribe('AAPL', () => {});
+    await sleep(80);
+    assert.equal(srv.conns.length, 1, `${status}: no retries`);
+    assert.deepEqual(conns, ['disabled']);
+    off();
+    await sleep(10);
+  }
+});
+
+await test('IbkrLive: a chart\'s symbols go first in the stream\'s list (the server keeps the first 50)', async () => {
+  const srv = fakeStream();
+  const live = new IbkrLive({ fetch: srv.fetch, debounce: 5, channel: null });
+  const offs = ['AAPL', 'MSFT', 'ZZZ'].map((s) => live.subscribe(s, () => {}));
+  const chart = live.subscribe('TSLA', () => {}, { chart: true });
+  const chart2 = live.subscribe('IBM', () => {}, { chart: true });
+  await sleep(20);
+  assert.match(srv.conns.at(-1).url, /symbols=IBM%2CTSLA%2CAAPL%2CMSFT%2CZZZ$/);
+  const list = live.subscribe('TSLA', () => {}); // also in a list
+  chart();
+  await sleep(20);
+  assert.match(srv.conns.at(-1).url, /symbols=IBM%2CAAPL%2CMSFT%2CTSLA%2CZZZ$/, 'TSLA still watched, now as a list entry');
+  [...offs, chart2, list].forEach((f) => f());
+  await sleep(20);
+});
+
+await test('IbkrLive: settings saved in another window (BroadcastChannel) reopen the stream here', async () => {
+  const name = `wickline-ibkr-test-${process.pid}`;
+  const srv = fakeStream();
+  srv.status = 409;
+  const here = new IbkrLive({ fetch: srv.fetch, debounce: 5, minDelay: 10, channel: name });
+  const other = new IbkrLive({ fetch: srv.fetch, channel: name }); // the window where Apply was pressed
+  const off = here.subscribe('AAPL', () => {});
+  await sleep(30);
+  assert.equal(here.disabled, true);
+  srv.status = 200;
+  other.announce();
+  await sleep(40);
+  assert.equal(here.disabled, false);
+  assert.equal(srv.conns.length, 2, 'opened again at once');
+  off();
+  await sleep(20);
+  here.channel.close();
+  other.channel.close();
+});
+
 await test('IbkrLive: a stream that ends opens again, waiting longer each time up to the most', async () => {
   const srv = fakeStream();
   const live = new IbkrLive({ fetch: srv.fetch, debounce: 5, minDelay: 30, maxDelay: 90 });
@@ -232,6 +287,10 @@ await test('IbkrFeed: candles from regular trades with q as volume, extended tra
   send({ type: 'tick', s: 'AAPL', p: 189, t, m: 1, q: 0, f: true }); // frozen: the market is closed
   assert.equal(ticks.length, 1);
   assert.equal(ext.at(-1), null);
+  // Delayed (15 min old, at its own time): a price line, never a candle's OHLC or volume.
+  send({ type: 'tick', s: 'AAPL', p: 188, t: t - 900_000, m: 1, q: 40, d: true, f: false });
+  assert.equal(ticks.length, 1);
+  assert.deepEqual(ext.at(-1), { price: 188, session: 1, time: t - 900_000, delayed: true });
   f.ext = true;
   send({ type: 'tick', s: 'AAPL', p: 193, t, m: 2, q: 7 }); // after hours, extended hours on
   assert.deepEqual(ticks.at(-1), { time: Math.floor(t / 1000) - 18000, price: 193, volume: 7 });
@@ -307,6 +366,20 @@ try {
 } finally {
   globalThis.fetch = realFetch;
 }
+
+await test('IBKR: charts get news and options of the same US stock on Yahoo', () => {
+  assert.equal(newsSymbol('IBKR:GBTC'), 'GBTC');
+  assert.equal(newsSymbol('IBKR:brk-b'), 'BRK-B');
+  assert.equal(newsSymbol('YAHOO:NVDA'), 'NVDA');
+  assert.equal(newsSymbol('BINANCE:BTCUSDT'), 'BTC');
+  assert.equal(optionsUnderlying('IBKR:AAPL'), 'YAHOO:AAPL');
+  assert.equal(optionsUnderlying('YAHOO:SPY261204C00690000'), 'YAHOO:SPY');
+  const panel = { picked: new Map(), symbol: null, data: null };
+  assert.equal(OptionsPanel.prototype.underlyingOf.call(panel, 'IBKR:SPY'), 'YAHOO:SPY');
+  assert.deepEqual(optionsQuery('IBKR:AAPL'), { full: 'YAHOO:AAPL', source: 'yahoo', ticker: 'AAPL', expiry: null });
+  assert.deepEqual(optionsQuery(' ibkr:brk-b ', '1767225600'), { full: 'YAHOO:BRK-B', source: 'yahoo', ticker: 'BRK-B', expiry: 1767225600 });
+  assert.equal(optionsQuery('FOO:AAPL').error, 'unknown source');
+});
 
 await sleep(250); // the page-wide stream's debounce closes it
 console.log(failed ? `\n${failed} failed` : '\nall passed');

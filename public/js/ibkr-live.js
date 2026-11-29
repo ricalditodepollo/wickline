@@ -9,7 +9,11 @@
 //  { type: 'status', s, state, mode }      how a symbol is doing (live, delayed, frozen, limit…)
 //  { type: 'conn', state, paper, … }       the Gateway connection
 // Gone or failed, the stream opens again after 1 s, then up to 15 s. A 409 means IBKR is switched
-// off in the settings: no more tries until the settings change (the window event wickline:ibkr).
+// off in the settings (403/404: this server won't serve it): no more tries until the settings
+// change (the window event wickline:ibkr). Other windows of the app (pop-outs) hear of a change on
+// the BroadcastChannel 'wickline-ibkr' (announce()), which fires wickline:ibkr in each of them.
+// Symbols watched by a chart go first in the stream's list, so the server's 50-symbol cap leaves
+// out list entries, never a chart.
 // This module imports nothing from datafeed.js (which imports it). Tested in test/ibkr-feed.test.mjs.
 
 import { apiUrl } from './env.js';
@@ -62,13 +66,15 @@ export class IbkrLive {
    * @param {number} [opts.debounce] Wait after a symbol comes or goes before opening again, ms.
    * @param {number} [opts.minDelay] First wait before opening again after a failure, ms.
    * @param {number} [opts.maxDelay] Longest wait between tries, ms.
+   * @param {string|null} [opts.channel] The BroadcastChannel other windows announce changes on.
    */
-  constructor({ fetch: fetchImpl = null, debounce = 200, minDelay = 1000, maxDelay = 15000 } = {}) {
+  constructor({ fetch: fetchImpl = null, debounce = 200, minDelay = 1000, maxDelay = 15000, channel = 'wickline-ibkr' } = {}) {
     this.fetchImpl = fetchImpl;
     this.debounce = debounce;
     this.minDelay = minDelay;
     this.maxDelay = maxDelay;
     this.subs = new Map();       // symbol -> Set(tick callback)
+    this.charts = new Map();     // symbol -> how many of its subscriptions are charts'
     this.statusSubs = new Map(); // symbol -> Set(status callback)
     this.connSubs = new Set();
     this.lastStatus = new Map(); // symbol -> its last status message
@@ -78,20 +84,44 @@ export class IbkrLive {
     this.retryTimer = null;
     this.delay = minDelay;
     this.disabled = false;       // the server said 409: IBKR is off
-    if (typeof window !== 'undefined' && window.addEventListener) {
+    const inWindow = typeof window !== 'undefined' && !!window.addEventListener;
+    if (inWindow) {
       window.addEventListener('wickline:ibkr', () => this.settingsChanged());
+    }
+    this.channel = null;
+    if (channel && typeof BroadcastChannel === 'function') {
+      try {
+        this.channel = new BroadcastChannel(channel);
+        // Another window saved the settings: this one reacts as if it had (charts too, in app.js).
+        this.channel.onmessage = () => {
+          if (inWindow) window.dispatchEvent(new Event('wickline:ibkr'));
+          else this.settingsChanged();
+        };
+        this.channel.unref?.(); // Node (tests): don't keep the process alive
+      } catch { this.channel = null; }
     }
   }
 
-  /** Trades of `symbol`. Returns a function that stops them. */
-  subscribe(symbol, cb) {
+  /** Tells the app's other windows that the IBKR settings changed (this one hears wickline:ibkr). */
+  announce() {
+    try { this.channel?.postMessage('settings'); } catch { /* ignore: the other windows reload on their own later */ }
+  }
+
+  /** Trades of `symbol` (`chart`: for a chart, which goes first). Returns a function that stops them. */
+  subscribe(symbol, cb, { chart = false } = {}) {
     const s = String(symbol).toUpperCase();
     if (!this.subs.has(s)) this.subs.set(s, new Set());
     this.subs.get(s).add(cb);
+    if (chart) this.charts.set(s, (this.charts.get(s) || 0) + 1);
     this.schedule();
     return () => {
       const set = this.subs.get(s);
       if (!set || !set.delete(cb)) return;
+      if (chart) {
+        const n = (this.charts.get(s) || 1) - 1;
+        if (n > 0) this.charts.set(s, n);
+        else this.charts.delete(s);
+      }
       if (!set.size) {
         this.subs.delete(s);
         this.lastStatus.delete(s);
@@ -138,7 +168,7 @@ export class IbkrLive {
 
   /** Opens the stream for the symbols now watched (`force`: even when they haven't changed). */
   reopen(force = false) {
-    const key = [...this.subs.keys()].sort().join(',');
+    const key = this.symbolList().join(',');
     if (!force && key === this.key && (this.ctrl || this.retryTimer)) return;
     this.key = key;
     this.close();
@@ -150,6 +180,12 @@ export class IbkrLive {
     const ctrl = new AbortController();
     this.ctrl = ctrl;
     this.run(key, ctrl);
+  }
+
+  /** The symbols to ask for: the charts' first, then the rest, each part sorted. */
+  symbolList() {
+    const all = [...this.subs.keys()].sort();
+    return [...all.filter((s) => this.charts.has(s)), ...all.filter((s) => !this.charts.has(s))];
   }
 
   /** Ends the stream and any planned retry (the symbols stay). */
@@ -169,8 +205,8 @@ export class IbkrLive {
         headers: HEADERS, signal: ctrl.signal, cache: 'no-store',
       });
       if (!live()) return;
-      if (r.status === 409) {
-        // IBKR is off in the settings: stop until they change.
+      if (r.status === 409 || r.status === 403 || r.status === 404) {
+        // IBKR is off in the settings, or this server won't serve it: stop until they change.
         this.ctrl = null;
         this.disabled = true;
         this.emitConn({ type: 'conn', state: 'disabled' });

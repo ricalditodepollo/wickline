@@ -472,6 +472,8 @@ export default {
   'chart.ext.pre': 'Pré-mercado',
   'chart.ext.post': 'After-hours',
   'chart.ext.overnight': 'Overnight',
+  'chart.ext.delayedShort': 'Atrasado',
+  'chart.ext.delayed': 'Atrasado (IBKR)',
   'chart.mk.stop': 'Stop',
   'chart.mk.trail': 'Móvel',
   'chart.mk.reverse': 'Virada',
