@@ -25,6 +25,7 @@ import { envProxy, onServerProxyChange, setServerProxy } from './lib/proxy.mjs';
 import { parseTf, yahooPlan, basePlan, aggregateSessions, sessionStart } from './public/js/timeframes.js';
 import { offsetAt } from './lib/tz.mjs';
 import { History } from './lib/history.mjs';
+import { IbkrService } from './lib/ibkr/service.mjs';
 import { monthOf } from './lib/history-store.mjs';
 import { alpacaSymbol, alpacaBars, inUsSession, isBinanceProvider } from './lib/history-sources.mjs';
 import os from 'node:os';
@@ -308,6 +309,7 @@ async function freshenTail(symbol, cfg, json, out, prepost) {
 // ---------------------------------------------------------------------------
 
 let history = null;
+let ibkr = null; // IB Gateway market data (lib/ibkr/service.mjs); off until switched on in the settings
 const yahooInfo = new Map(); // symbol -> { tz, off, sessionOpen, type, currency } from its last chart
 const recorded = new Map(); // series -> when a live answer was last kept
 
@@ -469,6 +471,18 @@ function readJson(req, limit = 16384) {
 function sendPrivate(res, status, body) {
   res.writeHead(status, { 'Content-Type': MIME['.json'], 'Cache-Control': 'no-store' });
   res.end(JSON.stringify(body));
+}
+
+/** IB Gateway endpoints: private like the history ones, and only with a data folder. */
+function handleIbkr(url, req, res) {
+  if (!trustedRequest(req)) return sendPrivate(res, 403, { error: 'Forbidden' });
+  if (!ibkr) return sendPrivate(res, 404, { error: 'IB Gateway is off on this server', code: 'ibkr-off' });
+  return ibkr.handle(url, req, res, { trustedRequest, readJson, sendPrivate });
+}
+
+/** Puts in the IBKR service the server uses (tests build one with fakes; null switches it off). */
+export function setIbkrService(service) {
+  ibkr = service;
 }
 
 async function handleHistory(url, req, res) {
@@ -1255,6 +1269,7 @@ async function handleApi(url, req, res) {
   const p = url.searchParams;
   if (url.pathname === '/api/health') return sendJson(res, 200, { app: 'wickline', version: VERSION, features: ['yahoo', 'stream', 'universe', 'screener', 'stock-screener', 'news', 'calendar', ...(history ? ['history'] : [])] });
   if (url.pathname.startsWith('/api/history/')) return handleHistory(url, req, res);
+  if (url.pathname.startsWith('/api/ibkr/')) return handleIbkr(url, req, res);
   if (url.pathname === '/api/yahoo/stream') return handleStream(url, req, res);
   try {
     const u = /^\/api\/universe\/(us-stocks|us-etfs)$/.exec(url.pathname);
@@ -1365,6 +1380,7 @@ async function routeRequest(req, res) {
   let url;
   try { url = new URL(req.url, `http://${req.headers.host || 'localhost'}`); } catch { return sendJson(res, 400, { error: 'Bad request' }); }
   const historyPost = req.method === 'POST' && url.pathname.startsWith('/api/history/');
+  if (req.method === 'POST' && url.pathname.startsWith('/api/ibkr/')) return handleIbkr(url, req, res);
   if (req.method !== 'GET' && !historyPost) { res.writeHead(405); return res.end(); }
   if (url.pathname.startsWith('/api/')) return handleApi(url, req, res);
 
@@ -1381,6 +1397,7 @@ async function routeRequest(req, res) {
  */
 export function startServer({ port = PORT, host = HOST, dataDir = null } = {}) {
   if (dataDir && !history) history = new History({ dir: dataDir, sources: { yahoo: { first: async () => null, month: null } } });
+  if (dataDir && !ibkr) ibkr = new IbkrService({ dir: dataDir });
   return new Promise((resolve, reject) => {
     const server = http.createServer(handleRequest);
     server.once('error', reject);

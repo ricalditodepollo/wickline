@@ -645,5 +645,15 @@ await test('a symbol detached while resolving is never subscribed', async () => 
   assert.equal(client.reqIdsOf('reqMktData').length, 0);
 });
 
+await test('exceptions the streamer swallows reach onError, which may throw too', async () => {
+  const errors = [];
+  const broken = { on() { throw new Error('boom'); }, off() {}, onApi: () => () => {}, status: () => ({ state: 'connected' }) };
+  const streamer = new IbkrStreamer({ client: broken, resolver: { resolve: async () => null }, onError: (e) => errors.push(e.message) });
+  streamer.attach({ symbols: new Set(['AAPL']), send() {} });
+  assert.deepEqual(errors, ['boom']);
+  const quiet = new IbkrStreamer({ client: broken, resolver: {}, onError: () => { throw new Error('log down'); } });
+  assert.doesNotThrow(() => quiet.attach({ symbols: new Set(['AAPL']), send() {} }));
+});
+
 console.log(failed ? `\n${failed} failed` : '\nall passed');
 process.exitCode = failed ? 1 : 0;
